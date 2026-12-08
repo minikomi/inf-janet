@@ -1,24 +1,21 @@
 ;;; inf-janet.el --- Run an external Janet process in an Emacs buffer -*- lexical-binding: t; -*-
 
-;; * Add the following lines to your .emacs file:
+;; URL: https://github.com/minikomi/inf-janet
+;; Version: 0.1
+;; Package-Requires: ((emacs "26.1"))
+
+;;; Commentary:
+;; Add the following lines to your .emacs file:
 ;;
-;;    (require 'inf-janet)
-
-;;    (setq inf-janet-program "~/janet/build/janet")
-;;    or
-;;    (setq inf-janet-program '("localhost" . 5555))
-
-;;    (add-hook 'janet-mode-hook #'inf-janet-minor-mode)
+;;    ;;; Code:
 
 (require 'comint)
-(require 'janet-ts-mode)
 (require 'rx)
-(require 's)
-(require 'dash)
+(require 'subr-x)
 
 (defgroup inf-janet nil
   "Run an external janet process (REPL) in an Emacs buffer."
-  :group 'janet-ts-mode)
+  :group 'languages)
 
 (defvar inf-janet-syntax-table
   (let ((table (make-syntax-table)))
@@ -61,7 +58,6 @@ single-letter colon-keyword \(as in :a, :c, etc.)"
 (defvar inf-janet-mode-map
   (let ((map (copy-keymap comint-mode-map)))
     (define-key map "\C-x\C-e" #'inf-janet-eval-last-sexp)
-    ;; (define-key map "\C-c\C-l" #'inf-janet-load-file)
     (define-key map "\C-c\M-o" #'inf-janet-clear-repl-buffer)
     map))
 
@@ -75,7 +71,6 @@ single-letter colon-keyword \(as in :a, :c, etc.)"
     (define-key map "\C-c\C-r" #'inf-janet-eval-region)
     (define-key map "\C-c\C-n" #'inf-janet-eval-form-and-next)
     (define-key map "\C-c\C-z" #'inf-janet-switch-to-repl)
-    (define-key map "\C-c\C-l" #'inf-janet-load-file)
     map))
 
 ;;;###autoload
@@ -105,7 +100,9 @@ often connecting to a remote REPL process."
   :type 'string
   :group 'inf-janet)
 
-(defcustom inf-janet-prompt "^[^=> \n]+=> *"
+(defcustom inf-janet-prompt (rx line-start (or (seq "repl:" (+ digit) ":>")
+                                             (seq (+ (not (any "=> \n"))) "=>"))
+                               (* blank))
   "Regexp to recognize prompts in the Inferior janet mode."
   :type 'regexp
   :group 'inf-janet)
@@ -122,7 +119,7 @@ often connecting to a remote REPL process."
 
 (defvar inf-janet-filter-subprompts nil)
 
-(defvar inf-janet-buffer nil)
+(defvar inf-janet-buffer "*inf-janet*")
 
 (defvar inf-janet-mode-hook '()
   "Hook for customizing Inferior janet mode.")
@@ -167,7 +164,9 @@ often connecting to a remote REPL process."
   ;; on ANSI escape codes may not be reliable if the printed output
   ;; contains them.
   (if (or inf-janet-filter-subprompts
-          (string-prefix-p "inf-janet-" (symbol-name (or this-command last-command))))
+          (let ((command (or this-command last-command)))
+            (and (symbolp command)
+                 (string-prefix-p "inf-janet-" (symbol-name command)))))
       (inf-janet-remove-subprompts str)
     str))
 
@@ -177,7 +176,7 @@ often connecting to a remote REPL process."
 
 (defun inf-janet-find-project-dot-janet-directory ()
   "Walk up the directories from the current file to find a directory containing 'project.janet'."
-  (locate-dominating-file (buffer-file-name) "project.janet"))
+  (locate-dominating-file default-directory "project.janet"))
 
 (defun inf-janet-project-root ()
   "Retrieve the root directory of a project if available.
@@ -206,16 +205,14 @@ Fallback to `default-directory.' if not within a project."
                                                         inf-janet-program
                                                       (eval (car (get 'inf-janet-program 'standard-value)))))
                        inf-janet-program)))
-  (if (not (comint-check-proc inf-janet-buffer))
-      ;; run the new process in the project's root when in a project folder
-      (let ((default-directory (inf-janet-project-root))
-            (cmdlist (cond ((listp cmd) cmd)
-                           ((consp cmd) (list cmd))
-                           (t (split-string cmd)))))
-        (with-current-buffer (apply #'make-comint
-                                    "inf-janet" (car cmdlist) nil (cdr cmdlist))
-          (inf-janet-mode))))
-  (setq inf-janet-buffer "*inf-janet*")
+  (unless (comint-check-proc inf-janet-buffer)
+    (let ((default-directory (inf-janet-project-root))
+          (args (cond ((stringp cmd) (split-string-and-unquote cmd))
+                      ((integerp (cdr cmd)) (list cmd)) ; TCP host and port
+                      (t cmd))))
+      (with-current-buffer (apply #'make-comint-in-buffer
+                                  "inf-janet" inf-janet-buffer (car args) nil (cdr args))
+        (inf-janet-mode))))
   (display-buffer inf-janet-buffer))
 
 ;;;###autoload
@@ -248,7 +245,7 @@ Fallback to `default-directory.' if not within a project."
 
 (defun inf-janet-eval-string (s)
   "Evaluate a string and return a cons pair of the output and return value."
-  (when-let (s ;; don't eval nil
+  (when-let* (s ;; don't eval nil
              (inf-janet-filter-subprompts t)
              ;; start process if not running?
              (p (inf-janet-proc)))
@@ -256,7 +253,7 @@ Fallback to `default-directory.' if not within a project."
       (let ((start (marker-position (cdr comint-last-prompt))))
         (comint-simple-send p s)
         (accept-process-output p)
-        (when-let ((end (save-excursion
+        (when-let* ((end (save-excursion
                           ;; skip prompt and back one
                           (goto-char (point-max))
                           (forward-line 0)
@@ -286,10 +283,9 @@ Fallback to `default-directory.' if not within a project."
 
 (defun inf-janet-eval-buffer (&optional and-go)
   (interactive "P")
-  (save-excursion
+  (save-restriction
     (widen)
-    (let ((case-fold-search t))
-      (inf-janet-eval-region (point-min) (point-max) and-go))))
+    (inf-janet-eval-region (point-min) (point-max) and-go)))
 
 (defun inf-janet-eval-last-sexp (&optional and-go)
   (interactive "P")
@@ -306,14 +302,9 @@ Fallback to `default-directory.' if not within a project."
   "Switch to the inferior process buffer.
 With prefix argument EOB-P, positions cursor at end of buffer."
   (interactive "P")
-  (if (get-buffer-process inf-janet-buffer)
-      (let ((pop-up-frames
-             ;; Be willing to use another frame
-             ;; that already has the window in it.
-             (or pop-up-frames
-                 (get-buffer-window inf-janet-buffer t))))
-        (pop-to-buffer inf-janet-buffer))
+  (unless (comint-check-proc inf-janet-buffer)
     (run-janet inf-janet-program))
+  (pop-to-buffer inf-janet-buffer)
   (when eob-p
     (push-mark)
     (goto-char (point-max))))
@@ -337,7 +328,7 @@ With prefix argument EOB-P, positions cursor at end of buffer."
 This holds a cons cell of the form `(DIRECTORY . FILE)'
 describing the last `inf-janet-load-file' command.")
 
-(defcustom inf-janet-source-modes '(janet-ts-mode)
+(defcustom inf-janet-source-modes '(janet-mode)
   "Used to determine if a buffer contains source code.
 If it's loaded into a buffer that is in one of these major modes, it's
 considered a janet source file by `inf-janet-load-file'.
@@ -345,27 +336,9 @@ Used by this command to determine defaults."
   :type '(repeat symbol)
   :group 'inf-janet)
 
-;; (defun inf-janet-load-file (file-name)
-;;   "Load a source file FILE-NAME into the inferior janet process."
-;;   (interactive (comint-get-source "Load file: " inf-janet-prev-l/c-dir/file
-;;                                   inf-janet-source-modes nil)) ; nil because LOAD
-;;                                         ; doesn't need an exact name
-;;   (comint-check-source file-name) ; Check to see if buffer needs saved.
-;;   (setq inf-janet-prev-l/c-dir/file (cons (file-name-directory    file-name)
-;;                                             (file-name-nondirectory file-name)))
-;;   (comint-send-string (inf-janet-proc)
-;;                       (format inf-janet-load-command file-name))
-;;   (inf-janet-switch-to-repl t))
-
 (defun inf-janet-connected-p ()
-  (not (null inf-janet-buffer)))
+  (and (comint-check-proc inf-janet-buffer) t))
 
-;;; Documentation functions
-
-;;; Command strings
-;;; ===============
-
-
 (defun inf-janet-proc ()
   "Return the current inferior process.
 See variable `inf-janet-buffer'."
@@ -373,6 +346,8 @@ See variable `inf-janet-buffer'."
                                       (current-buffer)
                                     inf-janet-buffer))))
     (or proc
-        (error "No janet subprocess; see variable `inf-janet-buffer'"))))
+        (user-error "Start a Janet REPL with M-x run-janet or C-c C-z"))))
 
 (provide 'inf-janet)
+
+;;; inf-janet.el ends here
