@@ -3,7 +3,7 @@
 (defn- display-value [value]
   (cond
     (and (string? value) (string/find "\n" value))
-    (print value)
+    (print "\x1b[35m" value "\x1b[0m")
 
     # Janet's pretty printer keeps dictionaries with fewer than four keys
     # inline, even when their values are long PEG expressions.
@@ -12,10 +12,10 @@
     (do
       (print (if (table? value) "@{" "{"))
       (each key (sort (keys value))
-        (printf "  %.20p %.20p" key (get value key)))
+        (printf "  %.20P %.20P" key (get value key)))
       (print "}"))
 
-    (printf "%.20p" value)))
+    (printf "%.20P" value)))
 
 (defn run [env]
   (def report-status (debugger-on-status env 1 true))
