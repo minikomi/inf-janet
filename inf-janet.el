@@ -1,13 +1,14 @@
 ;;; inf-janet.el --- Run an external Janet process in an Emacs buffer -*- lexical-binding: t; -*-
 
 ;; URL: https://github.com/minikomi/inf-janet
-;; Version: 0.1
+;; Version: 0.2
 ;; Package-Requires: ((emacs "26.1"))
 
 ;;; Commentary:
-;; Add the following lines to your .emacs file:
+;; Keep inf-janet-repl.janet alongside this file.  Start the REPL with
+;; M-x run-janet and enable inf-janet-minor-mode in Janet source buffers.
 ;;
-;;    ;;; Code:
+;;; Code:
 
 (require 'comint)
 (require 'rx)
@@ -83,10 +84,15 @@ The following commands are available:
   :lighter "" :keymap inf-janet-minor-mode-map
   nil)
 
-(defcustom inf-janet-program "janet -s"
+(defconst inf-janet--repl-script
+  (expand-file-name "inf-janet-repl.janet"
+                    (file-name-directory (or load-file-name buffer-file-name))))
+
+(defcustom inf-janet-program (list "janet" inf-janet--repl-script)
   "The command used to start an inferior janet process in `inf-janet-mode'.
 
-Alternative you can specify a TCP connection cons pair, instead
+The bundled Janet driver pretty-prints REPL results.
+Alternatively you can specify a TCP connection cons pair, instead
 of command, consisting of a host and port
 number (e.g. (\"localhost\" . 5555)).  That's useful if you're
 often connecting to a remote REPL process."
@@ -118,6 +124,8 @@ often connecting to a remote REPL process."
   :group 'inf-janet)
 
 (defvar inf-janet-filter-subprompts nil)
+
+(defvar-local inf-janet--pretty-repl nil)
 
 (defvar inf-janet-buffer "*inf-janet*")
 
@@ -200,10 +208,11 @@ Fallback to `default-directory.' if not within a project."
 ;;;###autoload
 (defun inf-janet (cmd)
   (interactive (list (if current-prefix-arg
-                         ;; only a string is probably useful here
-                         (read-string "Run janet: " (if (stringp inf-janet-program)
-                                                        inf-janet-program
-                                                      (eval (car (get 'inf-janet-program 'standard-value)))))
+                         (read-string
+                          "Run janet: "
+                          (cond ((stringp inf-janet-program) inf-janet-program)
+                                ((integerp (cdr inf-janet-program)) "janet -s")
+                                (t (combine-and-quote-strings inf-janet-program))))
                        inf-janet-program)))
   (unless (comint-check-proc inf-janet-buffer)
     (let ((default-directory (inf-janet-project-root))
@@ -212,7 +221,8 @@ Fallback to `default-directory.' if not within a project."
                       (t cmd))))
       (with-current-buffer (apply #'make-comint-in-buffer
                                   "inf-janet" inf-janet-buffer (car args) nil (cdr args))
-        (inf-janet-mode))))
+        (inf-janet-mode)
+        (setq inf-janet--pretty-repl (member inf-janet--repl-script args)))))
   (display-buffer inf-janet-buffer))
 
 ;;;###autoload
@@ -251,7 +261,9 @@ Fallback to `default-directory.' if not within a project."
              (p (inf-janet-proc)))
     (with-current-buffer inf-janet-buffer
       (let ((start (marker-position (cdr comint-last-prompt))))
-        (comint-simple-send p s)
+        (comint-simple-send p (if inf-janet--pretty-repl
+                                  (concat "# inf-janet compact\n" s)
+                                s))
         (accept-process-output p)
         (when-let* ((end (save-excursion
                           ;; skip prompt and back one
